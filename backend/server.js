@@ -2,6 +2,8 @@ const express = require("express");
 const cors = require("cors");
 const http = require("http");
 const { Server } = require("socket.io");
+const { exec } = require("child_process");
+const fs = require("fs");
 
 const app = express();
 
@@ -17,18 +19,19 @@ const io = new Server(server, {
 });
 
 const rooms = {};
-const timers = {}; // 🔥 store one timer per room
+const timers = {};
 
+// 🔹 generate room code
 function generateRoomCode() {
   return Math.random().toString(36).substring(2, 8).toUpperCase();
 }
 
-// test route
+// 🔹 test route
 app.get("/", (req, res) => {
   res.send("Backend is running 🚀");
 });
 
-// create room
+// 🔹 create room
 app.get("/create-room", (req, res) => {
   const roomCode = generateRoomCode();
 
@@ -38,12 +41,10 @@ app.get("/create-room", (req, res) => {
     code: ""
   };
 
-  console.log("Room created:", roomCode);
-
   res.json({ roomCode });
 });
 
-// join room
+// 🔹 join room
 app.post("/join-room", (req, res) => {
   const roomCode = req.body.roomCode?.trim().toUpperCase();
   const playerName = req.body.playerName?.trim();
@@ -66,66 +67,148 @@ app.post("/join-room", (req, res) => {
 
   rooms[roomCode].players.push(playerName);
 
-  console.log("Players:", rooms[roomCode].players);
-
-  // send updates
   io.to(roomCode).emit("players_updated", rooms[roomCode].players);
   io.to(roomCode).emit("turn_update", rooms[roomCode].currentTurn);
 
   res.json({
-    message: "Joined successfully",
     players: rooms[roomCode].players,
     currentTurn: rooms[roomCode].currentTurn,
     code: rooms[roomCode].code
   });
 });
 
-// socket
-io.on("connection", (socket) => {
-  console.log("User connected:", socket.id);
+// 🔥 MULTI-LANGUAGE RUN
+app.post("/run-code", (req, res) => {
+  const { code, input, language } = req.body;
 
-  // join room
+  let command = "";
+
+  try {
+    if (language === "cpp") {
+      fs.writeFileSync("temp.cpp", code);
+      fs.writeFileSync("input.txt", input);
+      command = "g++ temp.cpp -o temp && temp < input.txt";
+
+    } else if (language === "c") {
+      fs.writeFileSync("temp.c", code);
+      fs.writeFileSync("input.txt", input);
+      command = "gcc temp.c -o temp && temp < input.txt";
+
+    } else if (language === "java") {
+      fs.writeFileSync("Main.java", code);
+      fs.writeFileSync("input.txt", input);
+      command = "javac Main.java && java Main < input.txt";
+
+    } else if (language === "python") {
+      fs.writeFileSync("temp.py", code);
+      fs.writeFileSync("input.txt", input);
+      command = "python temp.py < input.txt";
+
+    } else {
+      return res.json({ error: "Unsupported language" });
+    }
+
+    exec(command, (err, stdout, stderr) => {
+      if (err) return res.json({ error: stderr });
+      res.json({ output: stdout });
+    });
+
+  } catch (error) {
+    res.json({ error: error.message });
+  }
+});
+
+// 🔥 MULTI-LANGUAGE SUBMIT
+app.post("/submit", async (req, res) => {
+  const { code, testCases, language, roomCode } = req.body;
+
+  const results = [];
+
+  for (let test of testCases) {
+    try {
+      let command = "";
+
+      if (language === "cpp") {
+        fs.writeFileSync("temp.cpp", code);
+        fs.writeFileSync("input.txt", test.input);
+        command = "g++ temp.cpp -o temp && temp < input.txt";
+
+      } else if (language === "c") {
+        fs.writeFileSync("temp.c", code);
+        fs.writeFileSync("input.txt", test.input);
+        command = "gcc temp.c -o temp && temp < input.txt";
+
+      } else if (language === "java") {
+        fs.writeFileSync("Main.java", code);
+        fs.writeFileSync("input.txt", test.input);
+        command = "javac Main.java && java Main < input.txt";
+
+      } else if (language === "python") {
+        fs.writeFileSync("temp.py", code);
+        fs.writeFileSync("input.txt", test.input);
+        command = "python temp.py < input.txt";
+      }
+
+      const output = await new Promise((resolve, reject) => {
+        exec(command, (err, stdout, stderr) => {
+          if (err) reject(stderr);
+          else resolve(stdout.trim());
+        });
+      });
+
+      results.push({
+        input: test.input,
+        expected: test.output,
+        got: output,
+        passed: output === test.output.trim()
+      });
+
+    } catch (err) {
+      results.push({
+        input: test.input,
+        expected: test.output,
+        got: err,
+        passed: false
+      });
+    }
+  }
+
+  if (roomCode) {
+    io.to(roomCode.toUpperCase()).emit("submission_result", results);
+  }
+
+  res.json({ results });
+});
+
+// 🔹 SOCKET
+io.on("connection", (socket) => {
+
   socket.on("join_room", (roomCode) => {
-    const code = roomCode.toUpperCase();
-    socket.join(code);
-    console.log("Socket joined room:", code);
+    socket.join(roomCode.toUpperCase());
   });
 
-  // turn system
   socket.on("next_turn", (roomCode) => {
-    const code = roomCode.toUpperCase();
-
-    if (!rooms[code]) return;
-
-    const room = rooms[code];
-
-    if (room.players.length === 0) return;
+    const room = rooms[roomCode.toUpperCase()];
+    if (!room) return;
 
     room.currentTurn =
       (room.currentTurn + 1) % room.players.length;
 
-    io.to(code).emit("turn_update", room.currentTurn);
+    io.to(roomCode).emit("turn_update", room.currentTurn);
   });
 
-  // code sync
   socket.on("code_change", ({ roomCode, code }) => {
-    const codeRoom = roomCode.toUpperCase();
+    const room = rooms[roomCode.toUpperCase()];
+    if (!room) return;
 
-    if (!rooms[codeRoom]) return;
-
-    rooms[codeRoom].code = code;
-
-    io.to(codeRoom).emit("code_update", code);
+    room.code = code;
+    io.to(roomCode).emit("code_update", code);
   });
 
-  // 🔥 FIXED TIMER SYSTEM
   socket.on("start_timer", (roomCode) => {
     const code = roomCode.toUpperCase();
 
-    if (!rooms[code]) return;
-
-    // ❌ prevent multiple timers
-    if (timers[code]) return;
+    if (!rooms[code] || timers[code]) return;
 
     let time = 30;
 
@@ -136,29 +219,22 @@ io.on("connection", (socket) => {
 
       if (time <= 0) {
         const room = rooms[code];
+        if (!room) return;
 
-        if (!room || room.players.length === 0) return;
-
-        // switch turn
         room.currentTurn =
           (room.currentTurn + 1) % room.players.length;
 
         io.to(code).emit("turn_update", room.currentTurn);
-
-        // 🔥 reset timer
         time = 30;
       }
     }, 1000);
   });
 
-  // optional: cleanup on disconnect
   socket.on("disconnect", () => {
     console.log("User disconnected:", socket.id);
   });
 });
 
-// start server
-const PORT = 5000;
-server.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+server.listen(5000, () => {
+  console.log("Server running on port 5000");
 });

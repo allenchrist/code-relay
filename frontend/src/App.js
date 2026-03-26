@@ -13,6 +13,11 @@ function App() {
   const [code, setCode] = useState("");
   const [time, setTime] = useState(30);
 
+  // 🔥 NEW STATES
+  const [output, setOutput] = useState("");
+  const [results, setResults] = useState([]);
+  const [language, setLanguage] = useState("cpp");
+
   // create room
   const createRoom = async () => {
     const res = await fetch("http://localhost:5000/create-room");
@@ -53,8 +58,10 @@ function App() {
 
       socket.emit("join_room", codeUpper);
 
-      // 🔥 START TIMER ONLY ONCE
-      socket.emit("start_timer", codeUpper);
+      // start timer only once
+      if (data.players.length === 1) {
+        socket.emit("start_timer", codeUpper);
+      }
 
       setJoinCode(codeUpper);
     }
@@ -66,15 +73,15 @@ function App() {
     socket.on("turn_update", setCurrentTurn);
     socket.on("code_update", setCode);
 
-    socket.on("timer_update", (t) => {
-      setTime(t);
-    });
+    socket.on("timer_update", setTime);
+    socket.on("submission_result", setResults);
 
     return () => {
       socket.off("players_updated");
       socket.off("turn_update");
       socket.off("code_update");
-      socket.off("timer_update"); // 🔥 FIX
+      socket.off("timer_update");
+      socket.off("submission_result");
     };
   }, []);
 
@@ -83,10 +90,54 @@ function App() {
     socket.emit("next_turn", joinCode);
   };
 
-  // turn check
+  // check turn
   const isMyTurn =
     players[currentTurn]?.trim().toLowerCase() ===
     name.trim().toLowerCase();
+
+  // ▶ RUN CODE
+  const runCode = async () => {
+    const res = await fetch("http://localhost:5000/run-code", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        code,
+        input: "2 3",
+        language
+      })
+    });
+
+    const data = await res.json();
+
+    if (data.error) setOutput(data.error);
+    else setOutput(data.output);
+  };
+
+  // ✅ SUBMIT CODE
+  const submitCode = async () => {
+    const testCases = [
+      { input: "2 3", output: "5" },
+      { input: "10 20", output: "30" }
+    ];
+
+    const res = await fetch("http://localhost:5000/submit", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        code,
+        testCases,
+        language,
+        roomCode: joinCode
+      })
+    });
+
+    const data = await res.json();
+    setResults(data.results);
+  };
 
   return (
     <div style={{ textAlign: "center", marginTop: "50px" }}>
@@ -127,17 +178,25 @@ function App() {
             </p>
           ))}
 
-          <br />
-
           <button onClick={nextTurn}>Next Turn</button>
 
           <hr />
 
           <h2>⏱️ Time Left: {time}s</h2>
 
+          {/* 🔥 LANGUAGE SELECT */}
+          <select onChange={(e) => setLanguage(e.target.value)}>
+            <option value="cpp">C++</option>
+            <option value="c">C</option>
+            <option value="java">Java</option>
+            <option value="python">Python</option>
+          </select>
+
+          <br /><br />
+
           <Editor
             height="300px"
-            defaultLanguage="javascript"
+            language={language === "cpp" ? "cpp" : language}
             value={code}
             onChange={(value) => {
               const newCode = value || "";
@@ -156,6 +215,33 @@ function App() {
           />
 
           {!isMyTurn && <p>⛔ Wait for your turn</p>}
+
+          <br />
+
+          <button onClick={runCode} disabled={!isMyTurn}>
+            ▶ Run Code
+          </button>
+
+          <button onClick={submitCode} disabled={!isMyTurn}>
+            ✅ Submit
+          </button>
+
+          <hr />
+
+          <h3>Output:</h3>
+          <pre>{output}</pre>
+
+          <h3>Test Case Results:</h3>
+
+          {results.map((r, i) => (
+            <div key={i}>
+              <p><b>Input:</b> {r.input}</p>
+              <p><b>Expected:</b> {r.expected}</p>
+              <p><b>Got:</b> {r.got}</p>
+              <p>{r.passed ? "✅ Passed" : "❌ Failed"}</p>
+              <hr />
+            </div>
+          ))}
         </div>
       )}
     </div>
